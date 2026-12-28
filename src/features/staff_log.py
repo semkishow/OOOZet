@@ -15,7 +15,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import difflib, discord, re
-from io import StringIO
+from io import BytesIO, StringIO
 
 from common import config, debacktick, event_listener
 
@@ -40,8 +40,18 @@ def _sanitize_content(message):
 def _render_content(content):
   return f'```ansi\n{content}```' if content else ''
 
-def _render_attachments(attachments):
-  return '\n'.join(f'- {attachment.url}' for attachment in attachments)
+async def _save_attachment(attachment, files) -> str:
+  files.append(discord.File(BytesIO(await attachment.read()), attachment.filename))
+  # This URL will expire after some time, but at least it gives the filename and a link to click
+  # while it's still valid. A better solution would edit the message after sending it to replace
+  # the original URLs with ones from the embed, but that costs an extra API call and is not worth it.
+  return attachment.proxy_url
+
+def _render_attachments(attachment_urls, *, plain_list = False):
+  if plain_list:
+    return '\n'.join(attachment_urls)
+  else:
+    return '\n'.join(f'- {url}' for url in attachment_urls)
 
 async def log_deleted_message(msg):
   files = []
@@ -67,10 +77,18 @@ async def log_deleted_message(msg):
   if msg.reference is not None:
     embed.add_field(name='Przywołana wiadomość:', value=msg.reference.jump_url, inline=False)
 
-  if len(msg.attachments) == 1:
-    embed.set_image(url=msg.attachments[0].url)
-  elif msg.attachments:
-    embed.add_field(name='Załączniki:', value=_render_attachments(msg.attachments), inline=False)
+  if msg.attachments:
+    attachment_urls = [await _save_attachment(msg.attachments[i], files) for i in range(len(msg.attachments))]
+    attachments_content = _render_attachments(attachment_urls)
+    if len(attachment_urls) == 1 and \
+    msg.attachments[0].width is not None and \
+    msg.attachments[0].width > 0 and \
+    msg.attachments[0].content_type.startswith('image/'):
+      embed.set_image(url=attachment_urls[0])
+    elif len(attachments_content) > EMBED_FIELD_LIMIT:
+      files.append(discord.File(StringIO(_render_attachments(attachment_urls, plain_list=True)), 'Załączniki.txt'))
+    else:
+      embed.add_field(name='Załączniki:', value=attachments_content, inline=False)
 
   await bot.get_channel(config['staff_log_channel']).send(embed=embed, files=files)
 
@@ -144,8 +162,28 @@ async def on_message_edit(before, after):
 
   if before.attachments != after.attachments:
     did_actually_change = True
-    embed.add_field(name='Załączniki przed:', value=_render_attachments(before.attachments), inline=False)
-    embed.add_field(name='Załączniki po:', value=_render_attachments(after.attachments), inline=False)
+
+    before_attachment_urls = [await _save_attachment(before.attachments[i], files) for i in range(len(before.attachments))]
+    before_attachments_content = _render_attachments(before_attachment_urls)
+    if len(before_attachments_content) > EMBED_FIELD_LIMIT:
+      files.append(discord.File(StringIO(_render_attachments(before_attachment_urls, plain_list=True)), 'Załączniki przed.txt'))
+    else:
+      embed.add_field(name='Załączniki przed:', value=before_attachments_content, inline=False)
+
+    after_attachment_urls = []
+    for attachment in after.attachments:
+      found = False
+      for i in range(len(before.attachments)):
+        if attachment.id == before.attachments[i].id:
+          found = True
+          after_attachment_urls.append(before_attachment_urls[i])
+      if not found:
+        after_attachment_urls.append(await _save_attachment(attachment, files))
+    after_attachments_content = _render_attachments(after_attachment_urls)
+    if len(after_attachments_content) > EMBED_FIELD_LIMIT:
+      files.append(discord.File(StringIO(_render_attachments(after_attachment_urls, plain_list=True)), 'Załączniki po.txt'))
+    else:
+      embed.add_field(name='Załączniki po:', value=after_attachments_content, inline=False)
 
   if did_actually_change:
     await bot.get_channel(config['staff_log_channel']).send(embed=embed, files=files)
