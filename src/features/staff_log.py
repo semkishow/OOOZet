@@ -14,6 +14,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+import asyncio
 import difflib, discord, re
 from io import BytesIO, StringIO
 
@@ -78,14 +79,10 @@ async def log_deleted_message(msg):
     embed.add_field(name='Przywołana wiadomość:', value=msg.reference.jump_url, inline=False)
 
   if msg.attachments:
-    attachment_urls = [await _save_attachment(msg.attachments[i], files) for i in range(len(msg.attachments))]
+    workers = [_save_attachment(msg.attachments[i], files) for i in range(len(msg.attachments))]
+    attachment_urls = await asyncio.gather(*workers)
     attachments_content = _render_attachments(attachment_urls)
-    if len(attachment_urls) == 1 and \
-    msg.attachments[0].width is not None and \
-    msg.attachments[0].width > 0 and \
-    msg.attachments[0].content_type.startswith('image/'):
-      embed.set_image(url=attachment_urls[0])
-    elif len(attachments_content) > EMBED_FIELD_LIMIT:
+    if len(attachments_content) > EMBED_FIELD_LIMIT:
       files.append(discord.File(StringIO(_render_attachments(attachment_urls, plain_list=True)), 'Załączniki.txt'))
     else:
       embed.add_field(name='Załączniki:', value=attachments_content, inline=False)
@@ -163,22 +160,28 @@ async def on_message_edit(before, after):
   if before.attachments != after.attachments:
     did_actually_change = True
 
-    before_attachment_urls = [await _save_attachment(before.attachments[i], files) for i in range(len(before.attachments))]
+    workers = [_save_attachment(before.attachments[i], files) for i in range(len(before.attachments))]
+    before_attachment_urls = await asyncio.gather(*workers)
     before_attachments_content = _render_attachments(before_attachment_urls)
     if len(before_attachments_content) > EMBED_FIELD_LIMIT:
       files.append(discord.File(StringIO(_render_attachments(before_attachment_urls, plain_list=True)), 'Załączniki przed.txt'))
     else:
       embed.add_field(name='Załączniki przed:', value=before_attachments_content, inline=False)
 
-    after_attachment_urls = []
+    workers = []
     for attachment in after.attachments:
       found = False
       for i in range(len(before.attachments)):
         if attachment.id == before.attachments[i].id:
           found = True
-          after_attachment_urls.append(before_attachment_urls[i])
+          # We create a temporary worker that returns a URL from before_attachment_urls so that
+          # after_attachment_urls is in the correct order
+          async def worker(i):
+            return before_attachment_urls[i]
+          workers.append(worker(i))
       if not found:
-        after_attachment_urls.append(await _save_attachment(attachment, files))
+        workers.append(_save_attachment(attachment, files))
+    after_attachment_urls = await asyncio.gather(*workers)
     after_attachments_content = _render_attachments(after_attachment_urls)
     if len(after_attachments_content) > EMBED_FIELD_LIMIT:
       files.append(discord.File(StringIO(_render_attachments(after_attachment_urls, plain_list=True)), 'Załączniki po.txt'))
