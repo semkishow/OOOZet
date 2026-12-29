@@ -173,11 +173,11 @@ async def on_message_edit(before, after):
       for i in range(len(before.attachments)):
         if attachment.id == before.attachments[i].id:
           found = True
-          # We create a temporary worker that returns a URL from before_attachment_urls so that
+          # We create a dummy worker that returns a URL from before_attachment_urls so that
           # after_attachment_urls is in the correct order
-          async def worker(i):
-            return before_attachment_urls[i]
-          workers.append(worker(i))
+          async def dummy(ret):
+            return ret
+          workers.append(dummy(before_attachment_urls[i]))
       if not found:
         workers.append(_save_attachment(attachment, files))
     after_attachment_urls = await asyncio.gather(*workers)
